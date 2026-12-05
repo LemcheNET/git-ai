@@ -1,0 +1,46 @@
+# Builds the git-ai .deb with nfpm (https://nfpm.goreleaser.com):
+#   make deb    (or: VERSION=$(cat VERSION) nfpm package --config packaging/nfpm.yaml --packager deb --target dist/)
+# Run from the repository root. The version is in VERSION.
+#
+# The script goes to /usr/bin/git-ai-commit, and /usr/bin/git-ai links to it, so `git ai` works
+# for every user without alias.ai. The [ai] settings stay per user in git config.
+name: git-ai
+arch: all
+platform: linux
+version: ${VERSION}
+version_schema: semver
+section: vcs
+priority: optional
+maintainer: LemcheNET <https://github.com/LemcheNET>
+description: |
+  LLM commit messages for git, local by default.
+  `git ai` drafts a commit message for the staged diff with an LLM and opens
+  it in $EDITOR before committing. The default is a local Ollama model; other
+  providers (OpenAI-compatible servers, LM Studio, a local gateway, the
+  Anthropic API, the claude, codex and copilot CLIs) are opt-in, and nothing
+  is sent off the machine unless you allow it.
+homepage: https://github.com/LemcheNET/git-ai
+license: MIT
+
+depends:
+  - git
+  - bash
+  - curl
+  - jq
+  - perl
+suggests:
+  - ollama
+
+contents:
+  - src: ./git-ai-commit
+    dst: /usr/bin/git-ai-commit
+    file_info: {mode: 0755}
+  - src: /usr/bin/git-ai-commit
+    dst: /usr/bin/git-ai
+    type: symlink
+  - src: ./README.md
+    dst: /usr/share/doc/git-ai/README.md
+    file_info: {mode: 0644}
+  - src: ./LICENSE
+    dst: /usr/share/doc/git-ai/copyright
+    file_info: {mode: 0644}
