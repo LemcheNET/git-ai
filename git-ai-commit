@@ -20,6 +20,8 @@
 #                (LM Studio, llama.cpp, vLLM, OpenRouter, api.openai.com, ...)
 #   lmstudio     openai preset                          http://127.0.0.1:1234/v1
 #   gateway      openai preset, a local LLM gateway     http://127.0.0.1:8080/v1
+#   openvino     openai preset, OpenVINO Model Server   http://127.0.0.1:8000/v3
+#                (Intel NPU, GPU or CPU; the device is chosen when OVMS loads the model)
 #   anthropic    Claude Messages API                    https://api.anthropic.com
 #   claude-code  the `claude` CLI (claude -p) with your Claude login    off-host
 #   codex        the `codex` CLI (codex exec) with your OpenAI login    off-host
@@ -42,7 +44,8 @@
 #   ai.command      the command for provider=command
 #   ai.commandLocal true if ai.command keeps the diff on the host
 #   ai.profile      the default profile: the way to set a default provider
-#   ai.maxChars     diff characters sent to the model, default 24000
+#   ai.maxChars     diff characters sent to the model, default 24000 (openvino: 6000,
+#                   to fit an NPU prompt limit; see --max_prompt_len in the README)
 #   ai.numCtx       Ollama context window, default 16384
 # Provider-bound keys (model, endpoint, apiKey*, command*, allowEgress) are taken
 # from a profile only when it is for the provider in use, and from [ai] only when
@@ -105,18 +108,23 @@ truthy() { case $(printf '%s' "$1" | tr '[:upper:]' '[:lower:]') in true|yes|on|
 provider=${provider:-$(cfg provider ollama)}
 model=${model:-$(pcfg model)}
 endpoint=$(pcfg endpoint)
-max_chars=$(cfg maxChars 24000)
+max_chars=$(cfg maxChars)
 num_ctx=$(cfg numCtx 16384)
 
 case $provider in
   ollama)          api=ollama;    endpoint=${endpoint:-http://127.0.0.1:11434} ;;
   openai|lmstudio) api=openai;    endpoint=${endpoint:-http://127.0.0.1:1234/v1} ;;
   gateway)         api=openai;    endpoint=${endpoint:-http://127.0.0.1:8080/v1} ;;
+  # The NPU caps the prompt (1024 tokens unless OVMS runs with a larger
+  # --max_prompt_len), so a smaller diff by default.
+  openvino)        api=openai;    endpoint=${endpoint:-http://127.0.0.1:8000/v3}; max_chars=${max_chars:-6000} ;;
   anthropic)       api=anthropic; endpoint=${endpoint:-https://api.anthropic.com}; model=${model:-claude-haiku-5-5} ;;
   claude-code|codex|copilot|command) api=$provider; endpoint= ;;
-  *) die "unknown provider '$provider' (ollama openai lmstudio gateway anthropic claude-code codex copilot command)" ;;
+  *) die "unknown provider '$provider' (ollama openai lmstudio gateway openvino anthropic claude-code codex copilot command)" ;;
 esac
 endpoint=${endpoint%/}
+max_chars=${max_chars:-24000}
+[[ $max_chars =~ ^[0-9]+$ ]] || die "ai.maxChars must be a number, not '$max_chars'"
 if [[ -n $profile && $provider != "$profile_provider" ]]; then
   note "profile $profile is for $profile_provider, not $provider; using [ai] and $provider's defaults"
   profile_label=
@@ -191,6 +199,10 @@ list_models() { # writes $tmp/models; sets $code/$resp; fails if the endpoint di
     *) return 1 ;;
   esac
   : >"$tmp/models"; http "$endpoint$path"
+  # Older OVMS has no /v3/models; its /v1/config, at the server root, names the models.
+  if [[ $code != 200 && $provider == openvino ]]; then
+    http "$(sed -E 's#^(https?://[^/]+).*#\1#' <<<"$endpoint")/v1/config"; filter='keys[]'
+  fi
   [[ $code == 200 ]] || return 1
   jq -r "$filter" <<<"$resp" | grep -vi cloud >"$tmp/models" || true
 }
@@ -270,6 +282,11 @@ printf '%s\n\n%s' "$system" "$user" >"$tmp/prompt"
 # --- ask the model -----------------------------------------------------------------
 fail_http() {
   local err; err=$(api_error)
+  if [[ $provider == openvino && $code =~ ^(400|500)$ ]]; then
+    die "HTTP $code: ${err:-$resp}
+On an NPU this is often a prompt over OVMS's --max_prompt_len (1024 tokens unless set).
+Lower ai.maxChars (now $max_chars) or restart OVMS with a larger --max_prompt_len."
+  fi
   if [[ $code == 404 ]]; then
     avail=$(models || true)
     die "HTTP 404: ${err:-not found} (model '$model' unknown, or $endpoint does not speak the $api API)${avail:+$'\n'available:$'\n'$avail}"
@@ -310,9 +327,11 @@ case $api in
     [[ $code == 200 ]] || fail_http
     msg=$(jq -r '.message.content // empty' <<<"$resp") || die "unparseable response" ;;
   openai)
-    jq -n --arg m "$model" --rawfile s "$tmp/sys" --rawfile u "$tmp/usr" '
+    # OVMS: turn off thinking (Qwen3 and the like); it only costs NPU time here.
+    jq -n --arg m "$model" --rawfile s "$tmp/sys" --rawfile u "$tmp/usr" --arg p "$provider" '
       {model:$m, stream:false, temperature:0.2,
-       messages:[{role:"system",content:$s},{role:"user",content:$u}]}' >"$tmp/body"
+       messages:[{role:"system",content:$s},{role:"user",content:$u}]}
+      + (if $p=="openvino" then {chat_template_kwargs:{enable_thinking:false}} else {} end)' >"$tmp/body"
     http "$endpoint/chat/completions" "$tmp/body"
     [[ $code == 200 ]] || fail_http
     msg=$(jq -r '.choices[0].message.content // empty' <<<"$resp") || die "unparseable response" ;;

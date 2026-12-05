@@ -1,8 +1,10 @@
-"""Mock LLM API for the offline tests: Ollama, OpenAI-compatible and Anthropic shapes.
+"""Mock LLM API for the offline tests: Ollama, OpenAI-compatible, OpenVINO Model
+Server and Anthropic shapes.
 
 Usage: python3 mock_server.py PORT LOGFILE
 Every request is appended to LOGFILE as one JSON line (path, auth headers, body).
-A chat request for model "missing" answers 404. Replies wrap the text in a
+A chat request for model "missing" answers 404, for "toolong" 400 (an NPU prompt
+over max_prompt_len). Like older OVMS, /v3/models is absent; /v1/config lists models. Replies wrap the text in a
 <think> block and a code fence, which git-ai-commit must strip.
 """
 import json
@@ -40,6 +42,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"models": [{"name": "m1:latest"}, {"name": "big:cloud"}]})
         if self.path in ("/v1/models",):
             return self.send(200, {"data": [{"id": "loaded-model"}, {"id": "other"}]})
+        if self.path == "/v1/config":
+            return self.send(200, {"npu-model": {"model_version_status": [{"state": "AVAILABLE"}]}})
         self.send(404, {"error": "no route"})
 
     def do_POST(self):
@@ -48,10 +52,12 @@ class Handler(BaseHTTPRequestHandler):
         model = body.get("model")
         if model == "missing":
             return self.send(404, {"error": {"message": "model not found"}})
+        if model == "toolong":
+            return self.send(400, {"error": "Prompt is too long"})
         text = "<think>hmm</think>\n```\nfeat: subject from %s\n\nBody for %s\n```" % (self.path, model)
         if self.path == "/api/chat":
             return self.send(200, {"message": {"content": text}})
-        if self.path == "/v1/chat/completions":
+        if self.path in ("/v1/chat/completions", "/v3/chat/completions"):
             return self.send(200, {"choices": [{"message": {"content": text}}]})
         if self.path == "/v1/messages":
             return self.send(200, {"content": [{"type": "thinking", "thinking": "x"},

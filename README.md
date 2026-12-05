@@ -74,6 +74,7 @@ git ai -- --amend   # anything after -- goes to git commit
 | `openai` | any OpenAI-compatible `/chat/completions`: llama.cpp, vLLM, OpenRouter, api.openai.com | `http://127.0.0.1:1234/v1` | only if the endpoint is not loopback |
 | `lmstudio` | LM Studio (an `openai` preset) | `http://127.0.0.1:1234/v1` | no |
 | `gateway` | a local LLM gateway (an `openai` preset) | `http://127.0.0.1:8080/v1` | not from this script; the gateway decides |
+| `openvino` | OpenVINO Model Server on an Intel NPU, GPU or CPU (an `openai` preset) | `http://127.0.0.1:8000/v3` | no |
 | `anthropic` | Claude Messages API | `https://api.anthropic.com` | yes |
 | `claude-code` | the `claude` CLI, `claude -p`, using your Claude login | — | yes |
 | `codex` | the OpenAI `codex` CLI, `codex exec`, using your ChatGPT/OpenAI login | — | yes |
@@ -85,6 +86,46 @@ git ai -- --amend   # anything after -- goes to git commit
 run; it then prints a warning on every use. If you want cloud models without the script
 sending raw diffs out, run a local gateway that decides what leaves (and can redact it)
 and use `gateway`: the script then only ever talks to loopback.
+
+## OpenVINO and the Intel NPU
+
+`openvino` talks to [OpenVINO Model Server](https://github.com/openvinotoolkit/model_server)
+(OVMS) through its OpenAI-compatible `/v3/chat/completions`. The device is chosen when OVMS
+loads the model (`--target_device NPU`), not by this script, so the same provider covers
+NPU, GPU and CPU. Without a model set, it uses the first one OVMS lists (`/v3/models`, or
+`/v1/config` on older servers). It asks the model not to think (`enable_thinking: false`),
+which only costs NPU time for a commit message.
+
+The NPU caps the prompt at 1024 tokens unless OVMS is started with a larger
+`--max_prompt_len`, so `openvino` sends at most 6000 diff characters by default (other
+providers: 24000). Start OVMS with room for that. On a Core Ultra laptop, with rootless
+Podman (your user must be in the group that owns `/dev/accel/accel0`, usually `render`):
+
+```sh
+mkdir -p ~/ovms_models
+podman run --rm -d --name ovms-npu -p 127.0.0.1:8000:8000 \
+  --device /dev/accel/accel0 --group-add keep-groups --security-opt label=disable \
+  -v ~/ovms_models:/models:rw docker.io/openvino/model_server:latest \
+  --source_model OpenVINO/Qwen2.5-7B-Instruct-int4-cw-ov --model_repository_path /models \
+  --target_device NPU --max_prompt_len 4096 --rest_port 8000
+
+git config --global ai.npu.provider openvino
+git config --global ai.npu.model OpenVINO/Qwen2.5-7B-Instruct-int4-cw-ov
+git ai --check -P npu
+```
+
+The first start compiles the model for the NPU, which takes a minute or two; later starts
+load it from the cache in `~/ovms_models`. With 16 GB of RAM, use a 3B or 4B model
+(`OpenVINO/Qwen2.5-3B-Instruct-int4-cw-ov`, `OpenVINO/Qwen3-4B-int4-cw-ov`). To start it at
+login, put the same image, device, volume and arguments in a Quadlet
+(`~/.config/containers/systemd/ovms-npu.container`, with `GroupAdd=keep-groups` and
+`SecurityLabelDisable=true`). OVMS answers on both `/v1` and `/v3`; either works as `ai.endpoint`.
+
+NPU models must be channel-wise INT4 (the `-int4-cw-ov` models on Hugging Face); others fail
+to compile or fall back to the CPU. If a large diff fails with HTTP 400 or 500, the prompt is
+over `max_prompt_len`: lower `ai.maxChars`, or restart OVMS with a larger `--max_prompt_len`
+(each step up makes the NPU compile slower and use more memory). With room to spare, raise
+`ai.maxChars`. Another port: `git config --global ai.npu.endpoint http://127.0.0.1:8001/v3`.
 
 ## Profiles
 
@@ -110,6 +151,8 @@ opt-in and covers every provider.
 	provider = ollama                       # uses [ai]'s model and the default port
 [ai "lmstudio"]
 	provider = lmstudio                     # model optional: first loaded model is used
+[ai "npu"]
+	provider = openvino                     # OpenVINO Model Server, model on the NPU
 [ai "claude"]
 	provider = gateway
 	model = claude-sonnet-5-5
@@ -135,6 +178,8 @@ git config --global ai.profile ollama
 git config --global ai.ollama.provider ollama
 
 git config --global ai.lmstudio.provider lmstudio
+
+git config --global ai.npu.provider openvino
 
 git config --global ai.claude.provider gateway
 git config --global ai.claude.model claude-sonnet-5-5
@@ -189,7 +234,7 @@ same package locally (needs nfpm).
 ## Tests
 
 `make test` runs `test/test-git-ai-commit.sh` against a mock HTTP server (Ollama,
-OpenAI and Anthropic shapes) and mock `claude`, `codex` and `copilot` CLIs, in a scratch
+OpenAI, OpenVINO Model Server and Anthropic shapes) and mock `claude`, `codex` and `copilot` CLIs, in a scratch
 git config, so it needs no model, network or account. Then shellcheck. CI runs the same.
 
 ## Status
@@ -198,9 +243,12 @@ git config, so it needs no model, network or account. Then shellcheck. CI runs t
   profile precedence, commit path).
 - macOS: the tests pass under bash 3.2 (the official `bash:3.2` image, 5 Dec 2026). CI runs
   them on a macOS runner with `/bin/bash`, then `make install` and `make uninstall` in a scratch `HOME`.
+- `openvino` (5 Dec 2026): offline tests only, on bash 5 and in the `bash:3.2` image, against a
+  mock that answers like OVMS (`/v3/chat/completions`, `/v1/config`, HTTP 400 for an over-long
+  prompt). Not run against a real OVMS or an NPU.
 - Real backends tested 5 Dec 2026: Ollama (`granite4:latest`) and the `claude` CLI.
-  LM Studio, a gateway, the Anthropic API, `codex` and `copilot` are **untested against
-  the real thing**.
+  LM Studio, a gateway, OpenVINO Model Server (NPU or otherwise), the Anthropic API, `codex`
+  and `copilot` are **untested against the real thing**.
 
 ## Licence
 
