@@ -1,53 +1,217 @@
 #!/usr/bin/env bash
-# git-ai-commit — draft a commit message for the staged diff with a LOCAL model (Ollama).
+# git-ai-commit — draft a commit message for the staged diff with an LLM.
+# SPDX-License-Identifier: MIT
 #
-# Usage: git ai [-m MODEL] [-n] [-y] [-- <git commit args>]
-#   -m MODEL  override model (default: git config ai.model)
-#   -n        dry run: print the message, do not commit
-#   -y        commit without opening the editor
+# Usage: git ai [options] [-- <git commit args>]
+#   -m MODEL          override the model
+#   -P PROFILE        use the [ai "PROFILE"] config section (default: ai.profile)
+#   --provider NAME   override the provider for this run
+#   --allow-egress    permit an off-host provider for this run only
+#   -n                dry run: print the message, do not commit
+#   -y                commit without opening the editor
+#   --check           show the resolved provider, check it answers, list models
+#   -h                this help
 #   anything else is passed to `git commit` (e.g. --amend, -s, --no-verify)
 #
-# Config (git config --global ...):
-#   ai.model     Ollama model tag, e.g. qwen2.5-coder:14b      (required)
-#   ai.endpoint  default http://127.0.0.1:11434                 (loopback only)
-#   ai.maxChars  diff characters sent to the model, default 24000
-#   ai.numCtx    context window, default 16384
+# Providers (ai.provider):
+#   ollama       Ollama /api/chat                       http://127.0.0.1:11434   (default)
+#   openai       any OpenAI-compatible /chat/completions  http://127.0.0.1:1234/v1
+#                (LM Studio, llama.cpp, vLLM, OpenRouter, api.openai.com, ...)
+#   lmstudio     openai preset                          http://127.0.0.1:1234/v1
+#   gateway      openai preset, sovereign-ai-gateway    http://127.0.0.1:8080/v1
+#   anthropic    Claude Messages API                    https://api.anthropic.com
+#   claude-code  the `claude` CLI (claude -p) with your Claude login    off-host
+#   codex        the `codex` CLI (codex exec) with your OpenAI login    off-host
+#   copilot      the GitHub Copilot CLI (copilot -sp)                   off-host
+#   command      ai.command (sh -c), prompt on stdin, message on stdout off-host
+#                unless ai.commandLocal=true
 #
-# Guarantees: the diff never leaves the host. Non-loopback endpoints and
-# Ollama ":cloud" models are refused. On any failure nothing is committed.
+# Config (git config --global ...). In a profile, every key is ai.PROFILE.KEY.
+#   ai.provider     see above, default ollama
+#   ai.model        model (required for ollama; openai picks the first loaded
+#                   model on loopback; anthropic defaults to claude-haiku-5-5;
+#                   the CLIs use their own default)
+#   ai.endpoint     base URL, default per provider
+#   ai.apiKeyCmd    command printing the API key, e.g. `secret-tool lookup ai openai`
+#   ai.apiKeyFile   file holding the API key
+#   ai.apiKeyEnv    variable holding the API key (default OPENAI_API_KEY /
+#                   ANTHROPIC_API_KEY). Keys are never read from git config.
+#   ai.allowEgress  true permits sending the diff off-host, default false
+#   ai.command      the command for provider=command
+#   ai.commandLocal true if ai.command keeps the diff on the host
+#   ai.profile      the default profile
+#   ai.maxChars     diff characters sent to the model, default 24000
+#   ai.numCtx       Ollama context window, default 16384
+# model, endpoint and apiKey* in the plain [ai] section belong to ai.provider:
+# a profile or --provider naming another provider does not inherit them.
+#
+# Egress: the diff stays on the host unless ai.allowEgress or --allow-egress says
+# otherwise. A non-loopback endpoint, an Ollama cloud model, the CLI providers
+# and an unmarked ai.command all count as off-host and are refused without it.
+# The route to a cloud model that keeps invariant 1 is provider=gateway: the
+# endpoint stays loopback and the gateway tokenizes before anything leaves.
+# On any failure nothing is committed.
 set -euo pipefail
 
-die() { printf 'git-ai-commit: %s\n' "$*" >&2; exit 1; }
-for b in git curl jq; do command -v "$b" >/dev/null || die "missing dependency: $b"; done
+die()  { printf 'git-ai-commit: %s\n' "$*" >&2; exit 1; }
+note() { printf 'git-ai-commit: %s\n' "$*" >&2; }
+usage() { sed -n '2,/^set -euo/{/^set -euo/d;/SPDX/d;s/^# \{0,1\}//;p}' "$0"; }
+for b in git jq perl; do command -v "$b" >/dev/null || die "missing dependency: $b"; done
 
-model=$(git config --get ai.model || true)
-endpoint=$(git config --get ai.endpoint || echo http://127.0.0.1:11434)
-max_chars=$(git config --get ai.maxChars || echo 24000)
-num_ctx=$(git config --get ai.numCtx || echo 16384)
-dry=0; edit=1; passthru=()
-
+model=; provider=; profile=; egress_arg=0; dry=0; edit=1; check=0; passthru=()
 while (($#)); do
   case $1 in
-    -m) model=${2:?-m needs a model}; shift 2 ;;
-    -n) dry=1; shift ;;
-    -y) edit=0; shift ;;
-    --) shift; passthru+=("$@"); break ;;
-    *)  passthru+=("$1"); shift ;;
+    -m)             model=${2:?-m needs a model}; shift 2 ;;
+    -P|--profile)   profile=${2:?$1 needs a profile}; shift 2 ;;
+    --provider)     provider=${2:?--provider needs a name}; shift 2 ;;
+    --allow-egress) egress_arg=1; shift ;;
+    -n)             dry=1; shift ;;
+    -y)             edit=0; shift ;;
+    --check)        check=1; shift ;;
+    -h|--help)      usage; exit 0 ;;
+    --)             shift; passthru+=("$@"); break ;;
+    *)              passthru+=("$1"); shift ;;
   esac
 done
 
-# --- egress guard -----------------------------------------------------------
-host=$(sed -E 's#^[a-z]+://(\[[^]]+\]|[^:/]+).*#\1#' <<<"$endpoint")
-case $host in 127.0.0.1|localhost|'[::1]') ;; *) die "endpoint '$endpoint' is not loopback; refusing" ;; esac
-curl_l=(curl -fsS --noproxy '*' --connect-timeout 3)
-
-if [[ -z $model ]]; then
-  avail=$("${curl_l[@]}" "$endpoint/api/tags" 2>/dev/null | jq -r '.models[].name' | grep -vi cloud || true)
-  die "no model set. Run: git config --global ai.model <tag>${avail:+$'\n'available:$'\n'$avail}"
+# --- configuration -------------------------------------------------------------
+profile=${profile:-$(git config --get ai.profile || true)}
+if [[ -n $profile ]]; then
+  [[ $profile =~ ^[A-Za-z0-9_-]+$ ]] || die "bad profile name '$profile'"
+  git config --get-regexp "^ai\.$profile\." >/dev/null || die "no [ai \"$profile\"] section in git config"
 fi
-[[ $model == *cloud* ]] && die "model '$model' is an Ollama cloud model (runs off-host); refusing"
+base_provider=$(git config --get ai.provider || echo ollama)
+pget() { [[ -n $profile ]] && git config --get "ai.$profile.$1"; }
+# cfg KEY [DEFAULT]: profile, then [ai]
+cfg() { pget "$1" || git config --get "ai.$1" || printf '%s' "${2-}"; }
+# pcfg KEY [DEFAULT]: provider-bound; [ai] counts only when it names this provider
+pcfg() {
+  pget "$1" && return
+  [[ $provider == "$base_provider" ]] && git config --get "ai.$1" && return
+  printf '%s' "${2-}"
+}
+truthy() { case ${1,,} in true|yes|on|1) return 0 ;; *) return 1 ;; esac; }
 
-# --- collect context ---------------------------------------------------------
+provider=${provider:-$(cfg provider ollama)}
+model=${model:-$(pcfg model)}
+endpoint=$(pcfg endpoint)
+max_chars=$(cfg maxChars 24000)
+num_ctx=$(cfg numCtx 16384)
+
+case $provider in
+  ollama)          api=ollama;    endpoint=${endpoint:-http://127.0.0.1:11434} ;;
+  openai|lmstudio) api=openai;    endpoint=${endpoint:-http://127.0.0.1:1234/v1} ;;
+  gateway)         api=openai;    endpoint=${endpoint:-http://127.0.0.1:8080/v1} ;;
+  anthropic)       api=anthropic; endpoint=${endpoint:-https://api.anthropic.com}; model=${model:-claude-haiku-5-5} ;;
+  claude-code|codex|copilot|command) api=$provider; endpoint= ;;
+  *) die "unknown provider '$provider' (ollama openai lmstudio gateway anthropic claude-code codex copilot command)" ;;
+esac
+endpoint=${endpoint%/}
+
+# --- egress guard ----------------------------------------------------------------
+is_loopback() {
+  local h
+  h=$(sed -nE 's#^https?://([^@/]*@)?(\[[^]]+\]|[^:/]+).*#\2#p' <<<"$1")
+  [[ $h == 127.0.0.1 || $h == localhost || $h == '[::1]' ]]
+}
+offhost=
+case $api in
+  ollama|openai|anthropic)
+    [[ $endpoint =~ ^https?:// ]] || die "endpoint '$endpoint' is not an http(s) URL"
+    is_loopback "$endpoint" || offhost="endpoint $endpoint"
+    [[ $api == ollama && $model == *cloud* ]] && offhost="Ollama cloud model $model" ;;
+  claude-code) offhost="Anthropic, via the claude CLI" ;;
+  codex)       offhost="OpenAI, via the codex CLI" ;;
+  copilot)     offhost="GitHub Copilot, via the copilot CLI" ;;
+  command)     cmd=$(pcfg command); [[ -n $cmd ]] || die "provider=command needs ai.command"
+               truthy "$(pcfg commandLocal false)" || offhost="ai.command ($cmd)" ;;
+esac
+allow=$egress_arg; truthy "$(cfg allowEgress false)" && allow=1
+
+# --- plumbing ----------------------------------------------------------------------
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+: >"$tmp/hdr"
+curl_b=(curl -sS --connect-timeout 5)
+[[ -n $endpoint ]] && is_loopback "$endpoint" && curl_b+=(--noproxy '*')
+
+api_key() { # $1 = default env var
+  local c f e
+  [[ -n $(pcfg apiKey) ]] && die "ai.apiKey is not read (plaintext in ~/.gitconfig); use ai.apiKeyCmd, ai.apiKeyFile or ai.apiKeyEnv"
+  c=$(pcfg apiKeyCmd); f=$(pcfg apiKeyFile); e=$(pcfg apiKeyEnv "$1")
+  if [[ -n $c ]]; then sh -c "$c" | head -n1 || die "ai.apiKeyCmd failed"
+  elif [[ -n $f ]]; then f=${f/#\~/$HOME}; [[ -r $f ]] || die "ai.apiKeyFile $f is not readable"; head -n1 "$f"
+  else [[ $e =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "bad ai.apiKeyEnv '$e'"; printf '%s' "${!e:-}"; fi
+}
+# Headers go in a 0600 file (curl -H @file), so keys never appear in argv.
+case $api in
+  openai)
+    key=$(api_key OPENAI_API_KEY)
+    [[ -n $key ]] && printf 'Authorization: Bearer %s\n' "$key" >>"$tmp/hdr" ;;
+  anthropic)
+    key=$(api_key ANTHROPIC_API_KEY)
+    [[ -n $key ]] && printf 'x-api-key: %s\n' "$key" >>"$tmp/hdr"
+    printf 'anthropic-version: 2023-06-01\n' >>"$tmp/hdr"
+    [[ -n $key ]] || is_loopback "$endpoint" || die "no Anthropic API key (set ai.apiKeyCmd, ai.apiKeyFile, or ANTHROPIC_API_KEY)" ;;
+esac
+unset key
+
+http() { # URL [BODY_FILE]; sets $code and $resp, never exits
+  local out args=("${curl_b[@]}" --max-time 300 -H @"$tmp/hdr" -w '\n%{http_code}')
+  [[ -n ${2-} ]] && args+=(-H 'Content-Type: application/json' --data-binary @"$2")
+  out=$("${args[@]}" "$1" 2>&1) || { code=000; resp=$out; return 0; }
+  code=${out##*$'\n'}; resp=${out%$'\n'*}
+}
+list_models() { # writes $tmp/models; sets $code/$resp; fails if the endpoint did not answer 200
+  local path filter
+  case $api in
+    ollama)    path=/api/tags;  filter='.models[].name' ;;
+    openai)    path=/models;    filter='.data[].id' ;;
+    anthropic) path=/v1/models; filter='.data[].id' ;;
+    *) return 1 ;;
+  esac
+  : >"$tmp/models"; http "$endpoint$path"
+  [[ $code == 200 ]] || return 1
+  jq -r "$filter" <<<"$resp" | grep -vi cloud >"$tmp/models" || true
+}
+models() { list_models && cat "$tmp/models"; }
+api_error() { jq -r '(.error.message? // .error? // .message? // empty) | tostring' <<<"$resp" 2>/dev/null || true; }
+
+# --- check mode -------------------------------------------------------------------
+if ((check)); then
+  printf 'provider  %s%s\n' "$provider" "${profile:+ (profile $profile)}"
+  [[ -n $endpoint ]] && printf 'endpoint  %s\n' "$endpoint"
+  printf 'model     %s\n' "${model:-<provider default>}"
+  if [[ -n $offhost ]]; then
+    printf 'egress    OFF-HOST: %s (%s)\n' "$offhost" "$( ((allow)) && echo allowed || echo refused until ai.allowEgress=true)"
+  else
+    printf 'egress    on-host\n'
+  fi
+  case $api in
+    ollama|openai|anthropic)
+      if [[ -n $offhost ]] && ! ((allow)); then echo "skip      not probing an off-host endpoint while egress is refused"; exit 0; fi
+      list_models || die "FAIL $endpoint did not list models: HTTP $code ${resp:0:200}"
+      avail=$(<"$tmp/models")
+      printf 'ok        %s answers, %s models\n' "$endpoint" "$(grep -c . <<<"$avail" || true)"
+      if [[ -n $model ]]; then
+        if grep -qxF -- "$model" <<<"$avail"; then echo "ok        model $model is available"
+        elif [[ $provider == gateway ]]; then echo "info      model $model not listed (the gateway never lists cloud models)"
+        else die "FAIL model $model not listed. Available:"$'\n'"$avail"; fi
+      fi ;;
+    claude-code|codex|copilot)
+      bin=${api%-code}; command -v "$bin" >/dev/null && echo "ok        $bin is $(command -v "$bin")" || die "FAIL $bin not on PATH" ;;
+    command) printf 'command   %s\n' "$cmd" ;;
+  esac
+  exit 0
+fi
+
+if [[ -n $offhost ]]; then
+  ((allow)) || die "this would send the staged diff off-host ($offhost); refusing.
+Allow it with: git config --global ai.${profile:+$profile.}allowEgress true   (or --allow-egress once)
+To reach a cloud model without raw egress, use provider=gateway (loopback, tokenized)."
+  note "WARNING: sending the staged diff off-host: $offhost"
+fi
+
+# --- collect context ---------------------------------------------------------------
 git rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository"
 git diff --cached --quiet && die "nothing staged (git add first)"
 
@@ -79,38 +243,88 @@ $stat
 Staged diff:
 $diff"
 
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 printf '%s' "$system" >"$tmp/sys"; printf '%s' "$user" >"$tmp/usr"
+printf '%s\n\n%s' "$system" "$user" >"$tmp/prompt"
 
-payload() { # $1 = include think:false (1/0)
-  jq -n --arg m "$model" --rawfile s "$tmp/sys" --rawfile u "$tmp/usr" \
-        --argjson ctx "$num_ctx" --argjson think "$1" '
-    {model:$m, stream:false, keep_alive:"10m",
-     options:{temperature:0.2, num_ctx:$ctx},
-     messages:[{role:"system",content:$s},{role:"user",content:$u}]}
-    + (if $think==1 then {think:false} else {} end)'
-}
-call() { # $1 = think flag; sets $code and $resp, never exits
-  local out
-  out=$(payload "$1" | "${curl_l[@]/-fsS/-sS}" --max-time 300 -H 'Content-Type: application/json' \
-          -d @- -w '\n%{http_code}' "$endpoint/api/chat" 2>&1) || { code=000; resp=${out%$'\n'*}; return; }
-  code=${out##*$'\n'}; resp=${out%$'\n'*}
-}
-
-printf 'git-ai-commit: asking %s ...\n' "$model" >&2
-call 1
-# older Ollama / non-thinking models may reject the "think" field: retry once without it
-if [[ $code == 400 && $resp == *think* ]]; then call 0; fi
-if [[ $code != 200 ]]; then
-  err=$(jq -r '.error // empty' <<<"$resp" 2>/dev/null || true)
+# --- ask the model -----------------------------------------------------------------
+fail_http() {
+  local err; err=$(api_error)
   if [[ $code == 404 ]]; then
-    avail=$("${curl_l[@]}" "$endpoint/api/tags" 2>/dev/null | jq -r '.models[].name' | grep -vi cloud || true)
-    die "HTTP 404: ${err:-not found} (model '$model' not pulled, or :11434 is not Ollama)${avail:+$'\n'available:$'\n'$avail}"
+    avail=$(models || true)
+    die "HTTP 404: ${err:-not found} (model '$model' unknown, or $endpoint does not speak the $api API)${avail:+$'\n'available:$'\n'$avail}"
   fi
   die "HTTP $code: ${err:-$resp}"
-fi
+}
+run_cli() { # argv...; stdin from caller; stdout to $tmp/out
+  local rc=0 to=(); command -v timeout >/dev/null && to=(timeout 300)
+  command -v "$1" >/dev/null || die "$1 not on PATH"
+  ( cd "$tmp" && "${to[@]}" "$@" ) >"$tmp/out" 2>"$tmp/err" || rc=$?
+  ((rc == 0)) || die "$1 exited $rc: $(tail -n 5 "$tmp/err")"
+}
 
-msg=$(jq -r '.message.content // empty' <<<"$resp") || die "unparseable response"
+if [[ $api == openai && -z $model ]]; then
+  is_loopback "$endpoint" && model=$(models | head -n1 || true)
+  [[ -n $model ]] || die "no model set. Run: git config --global ai.${profile:+$profile.}model <id>"
+  note "no model set; using the first one $endpoint lists"
+fi
+note "asking $provider${model:+ ($model)} ..."
+case $api in
+  ollama)
+    payload() { # $1 = send think:false (1/0)
+      jq -n --arg m "$model" --rawfile s "$tmp/sys" --rawfile u "$tmp/usr" \
+            --argjson ctx "$num_ctx" --argjson think "$1" '
+        {model:$m, stream:false, keep_alive:"10m",
+         options:{temperature:0.2, num_ctx:$ctx},
+         messages:[{role:"system",content:$s},{role:"user",content:$u}]}
+        + (if $think==1 then {think:false} else {} end)' >"$tmp/body"
+    }
+    if [[ -z $model ]]; then
+      avail=$(models || true)
+      die "no model set. Run: git config --global ai.model <tag>${avail:+$'\n'available:$'\n'$avail}"
+    fi
+    payload 1; http "$endpoint/api/chat" "$tmp/body"
+    # older Ollama / non-thinking models may reject the "think" field: retry once without it
+    if [[ $code == 400 && $resp == *think* ]]; then payload 0; http "$endpoint/api/chat" "$tmp/body"; fi
+    [[ $code == 200 ]] || fail_http
+    msg=$(jq -r '.message.content // empty' <<<"$resp") || die "unparseable response" ;;
+  openai)
+    jq -n --arg m "$model" --rawfile s "$tmp/sys" --rawfile u "$tmp/usr" '
+      {model:$m, stream:false, temperature:0.2,
+       messages:[{role:"system",content:$s},{role:"user",content:$u}]}' >"$tmp/body"
+    http "$endpoint/chat/completions" "$tmp/body"
+    [[ $code == 200 ]] || fail_http
+    msg=$(jq -r '.choices[0].message.content // empty' <<<"$resp") || die "unparseable response" ;;
+  anthropic)
+    jq -n --arg m "$model" --rawfile s "$tmp/sys" --rawfile u "$tmp/usr" '
+      {model:$m, max_tokens:1024, system:$s,
+       messages:[{role:"user",content:$u}]}' >"$tmp/body"
+    http "$endpoint/v1/messages" "$tmp/body"
+    [[ $code == 200 ]] || fail_http
+    msg=$(jq -r '[.content[]? | select(.type=="text") | .text] | join("")' <<<"$resp") || die "unparseable response" ;;
+  claude-code)
+    # Run in an empty directory with no tools: no project CLAUDE.md, nothing it can touch.
+    argv=(claude -p --output-format text --tools "" --no-session-persistence --system-prompt "$system")
+    [[ -n $model ]] && argv+=(--model "$model")
+    run_cli "${argv[@]}" <"$tmp/usr"
+    msg=$(<"$tmp/out") ;;
+  codex)
+    argv=(codex exec --skip-git-repo-check --sandbox read-only -o "$tmp/last")
+    [[ -n $model ]] && argv+=(-m "$model")
+    run_cli "${argv[@]}" - <"$tmp/prompt"
+    msg=$(cat "$tmp/last" 2>/dev/null || true) ;;
+  copilot)
+    # Copilot ignores stdin when -p is given, so the prompt is one argument (128 KiB cap).
+    (( $(wc -c <"$tmp/prompt") < 120000 )) || die "prompt too large for copilot -p; lower ai.maxChars"
+    argv=(copilot -s -p "$(<"$tmp/prompt")")
+    [[ -n $model ]] && argv+=(--model "$model")
+    run_cli "${argv[@]}" </dev/null
+    msg=$(<"$tmp/out") ;;
+  command)
+    GIT_AI_MODEL=$model GIT_AI_SYSTEM_FILE=$tmp/sys GIT_AI_USER_FILE=$tmp/usr \
+      run_cli sh -c "$cmd" <"$tmp/prompt"
+    msg=$(<"$tmp/out") ;;
+esac
+
 # strip reasoning blocks and stray fences, trim leading/trailing blank lines
 msg=$(perl -0pe 's/<think>.*?<\/think>//gs; s/^\s*```[a-z]*\n//; s/\n```\s*$//; s/^\s+//; s/\s+$//' <<<"$msg")
 [[ -n $msg ]] || die "model returned an empty message"
