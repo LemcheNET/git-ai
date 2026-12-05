@@ -1,0 +1,99 @@
+name: Release
+
+# Builds and smoke-tests the .deb on every pull request. On main, when VERSION names a version
+# without a tag, it also creates the GitHub release v<VERSION> with the .deb, and asks
+# LemcheNET/lemchenet.github.io to add it to the apt repository at https://products.lemche.net/apt.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Determine version
+        id: v
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          version=$(cat VERSION)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION '$version' is not x.y.z"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "Tag v$version exists; bump VERSION to release."
+            publish=false
+          else
+            publish=$([ "$EVENT" = push ] && echo true || echo false)
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+      - name: Offline tests and shellcheck
+        run: make test
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Build .deb
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0
+          mkdir -p dist
+          "$(go env GOPATH)/bin/nfpm" package --config packaging/nfpm.yaml --packager deb --target dist/
+          (cd dist && sha256sum ./*.deb > SHA256SUMS)
+          dpkg-deb -I dist/*.deb
+          dpkg-deb -c dist/*.deb
+      - name: Smoke-test the .deb
+        run: |
+          bad=$(dpkg-deb -c dist/*.deb | awk '$1 !~ /^l/ && substr($1,8,1) != "r"')
+          [ -z "$bad" ] || { echo "::error::files in the .deb that not every user can read:"; echo "$bad"; exit 1; }
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ./dist/*.deb
+          # git finds /usr/bin/git-ai as `git ai`, with no alias.
+          if git config --global --get alias.ai; then echo "::error::alias.ai is set on the runner"; exit 1; fi
+          git ai -h | grep -q 'git ai'
+          sudo apt-get purge -y -qq git-ai
+          if test -e /usr/bin/git-ai-commit; then echo "::error::purge left /usr/bin/git-ai-commit"; exit 1; fi
+      - name: Attest provenance
+        if: steps.v.outputs.publish == 'true'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*.deb
+      - name: Create release
+        if: steps.v.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.v.outputs.version }}
+        run: |
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --generate-notes --title "$TAG"
+      - name: Add the release to the LemcheNET apt repository
+        if: steps.v.outputs.publish == 'true'
+        env:
+          # Fine-grained token with Contents: read and write on LemcheNET/lemchenet.github.io only.
+          TAG: v${{ steps.v.outputs.version }}
+          GH_TOKEN: ${{ secrets.LEMCHENET_APT_DISPATCH_TOKEN }}
+        # The nightly rebuild of products.lemche.net/apt picks the release up if this fails.
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::LEMCHENET_APT_DISPATCH_TOKEN is not set: the release reaches products.lemche.net/apt at the nightly rebuild."
+            exit 0
+          fi
+          gh api repos/LemcheNET/lemchenet.github.io/dispatches -f event_type=apt-release \
+            -f "client_payload[repository]=$GITHUB_REPOSITORY" -f "client_payload[tag]=$TAG" \
+            || echo "::warning::The dispatch failed: the release reaches products.lemche.net/apt at the nightly rebuild."

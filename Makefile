@@ -4,6 +4,7 @@
 #   make check [PROFILE=<name>]  script current, alias set, then `git-ai-commit --check`
 #   make uninstall               remove the script, alias.ai, [ai] and every [ai "profile"]
 #   make test                    the offline tests, then shellcheck
+#   make deb                     build dist/git-ai_<VERSION>_all.deb with nfpm (packaging/nfpm.yaml)
 #
 # Needs only git, bash, curl, jq and perl. Nothing outside this repository.
 
@@ -13,11 +14,11 @@ BIN    := $(PREFIX)/git-ai-commit
 # The alias keeps $HOME for git's shell to expand, unless PREFIX is somewhere else.
 ALIAS  := $(if $(filter $(HOME)/.local/bin,$(PREFIX)),$$HOME/.local/bin/git-ai-commit,$(BIN))
 
-.PHONY: help install check uninstall test
+.PHONY: help install check uninstall test deb
 .DEFAULT_GOAL := help
 
 help:
-	@sed -n '3,6s/^#   //p' Makefile
+	@sed -n '3,7s/^#   //p' Makefile
 
 install:
 	@for b in git curl jq perl; do command -v $$b >/dev/null || { echo "missing dependency: $$b"; exit 1; }; done
@@ -44,3 +45,8 @@ test:
 	bash test/test-git-ai-commit.sh
 	@if command -v shellcheck >/dev/null; then shellcheck -S warning git-ai-commit test/*.sh && echo "shellcheck clean"; \
 	 else echo "shellcheck not installed: sudo apt install shellcheck"; fi
+
+deb:
+	@command -v nfpm >/dev/null || { echo "nfpm not installed: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest"; exit 1; }
+	mkdir -p dist
+	VERSION=$$(cat VERSION) nfpm package --config packaging/nfpm.yaml --packager deb --target dist/

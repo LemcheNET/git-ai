@@ -11,10 +11,35 @@ providers are opt-in, and nothing is sent off the machine unless you allow it.
 | `git-ai-commit` | the script, one self-contained bash file |
 | `Makefile` | `make install`, `make check`, `make uninstall`, `make test` |
 | `test/` | offline tests: a mock HTTP server for the APIs and mock CLIs |
-| `.github/workflows/` | CI: tests, DCO sign-off, CodeQL |
+| `.github/workflows/` | CI: tests, DCO sign-off, CodeQL, and the release with the `.deb` |
+| `packaging/nfpm.yaml`, `VERSION` | the `.deb` package and its version |
 | `icons/git-ai.svg` | the icon, also used on <https://products.lemche.net> |
 
 ## Install
+
+### With apt
+
+`git-ai` is in the [LemcheNET apt repository](https://products.lemche.net/#apt) (Debian, Ubuntu,
+Kubuntu, KDE neon). Add the repository once, then install:
+
+```sh
+curl -fsSLo /tmp/lemchenet-archive-keyring.deb https://products.lemche.net/apt/lemchenet-archive-keyring.deb
+sudo apt install /tmp/lemchenet-archive-keyring.deb
+sudo apt update
+sudo apt install git-ai
+git config --global ai.model qwen2.5-coder:14b   # any model you have pulled in Ollama
+git ai --check
+```
+
+The package installs `/usr/bin/git-ai-commit` and links `/usr/bin/git-ai` to it, so git runs it
+as `git ai` without an alias, for every user. Your `[ai]` settings stay in your own git config.
+git prefers `/usr/bin/git-ai` to an `alias.ai`, so once the package is installed, `git ai` runs
+the packaged copy even where `make install` set the alias. To drop the old copy but keep your
+settings: `rm ~/.local/bin/git-ai-commit && git config --global --unset alias.ai` (`make uninstall`
+would also remove the settings). The `.deb` is also attached to each
+[release](https://github.com/LemcheNET/git-ai/releases).
+
+### From the checkout
 
 Needs git, bash, curl, jq and perl.
 
@@ -144,6 +169,14 @@ and reach curl through a 0600 header file, not argv. The CLI providers run in an
 temporary directory; `claude-code` runs with no tools and no session saved.
 
 `git ai -h` lists every option and config key.
+
+## Releasing
+
+Raise `VERSION` in a pull request. When it reaches `main`, the `Release` workflow tests, builds
+`git-ai_<VERSION>_all.deb` with nfpm, attests it, creates the release `v<VERSION>`, and asks
+`LemcheNET/lemchenet.github.io` to add it to the apt repository (the nightly rebuild there catches
+a failed request). On pull requests it only builds and smoke-tests the `.deb`. `make deb` builds the
+same package locally (needs nfpm).
 
 ## Tests
 
