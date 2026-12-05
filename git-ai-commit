@@ -56,10 +56,11 @@
 # local gateway that decides what leaves (and can redact it) and use
 # provider=gateway: the endpoint stays loopback. On any failure nothing is committed.
 set -euo pipefail
+# Runs on bash 3.2 (macOS /bin/bash): no ${x,,}, no mapfile, no "${empty[@]}" under set -u.
 
 die()  { printf 'git-ai-commit: %s\n' "$*" >&2; exit 1; }
 note() { printf 'git-ai-commit: %s\n' "$*" >&2; }
-usage() { sed -n '2,/^set -euo/{/^set -euo/d;/SPDX/d;s/^# \{0,1\}//;p}' "$0"; }
+usage() { sed -n '2,/^set -euo/{/^set -euo/d;/SPDX/d;s/^# \{0,1\}//;p;}' "$0"; }   # BSD sed: ';' before '}'
 for b in git jq perl; do command -v "$b" >/dev/null || die "missing dependency: $b"; done
 
 model=; provider=; profile=; egress_arg=0; dry=0; edit=1; check=0; passthru=()
@@ -99,7 +100,7 @@ pcfg() {
   [[ $provider == "$base_provider" ]] && git config --get "ai.$1" && return
   printf '%s' "${2-}"
 }
-truthy() { case ${1,,} in true|yes|on|1) return 0 ;; *) return 1 ;; esac; }
+truthy() { case $(printf '%s' "$1" | tr '[:upper:]' '[:lower:]') in true|yes|on|1) return 0 ;; *) return 1 ;; esac; }
 
 provider=${provider:-$(cfg provider ollama)}
 model=${model:-$(pcfg model)}
@@ -278,7 +279,8 @@ fail_http() {
 run_cli() { # argv...; stdin from caller; stdout to $tmp/out
   local rc=0 to=(); command -v timeout >/dev/null && to=(timeout 300)
   command -v "$1" >/dev/null || die "$1 not on PATH"
-  ( cd "$tmp" && "${to[@]}" "$@" ) >"$tmp/out" 2>"$tmp/err" || rc=$?
+  # macOS has no timeout, so to may be empty: bash 3.2 needs the ${to[@]+...} form under set -u.
+  ( cd "$tmp" && ${to[@]+"${to[@]}"} "$@" ) >"$tmp/out" 2>"$tmp/err" || rc=$?
   ((rc == 0)) || die "$1 exited $rc: $(tail -n 5 "$tmp/err")"
 }
 
@@ -353,5 +355,5 @@ if ((dry)); then printf '%s\n' "$msg"; exit 0; fi
 
 msgfile="$(git rev-parse --git-dir)/AI_COMMIT_EDITMSG"
 printf '%s\n' "$msg" >"$msgfile"
-if ((edit)); then exec git commit -e -F "$msgfile" "${passthru[@]}"
-else              exec git commit    -F "$msgfile" "${passthru[@]}"; fi
+if ((edit)); then exec git commit -e -F "$msgfile" ${passthru[@]+"${passthru[@]}"}
+else              exec git commit    -F "$msgfile" ${passthru[@]+"${passthru[@]}"}; fi

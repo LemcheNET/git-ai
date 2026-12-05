@@ -125,7 +125,8 @@ check "copilot: -s -p with the prompt as an argument" \
 gc --unset ai.allowEgress
 
 gc ai.cmd.provider command; gc ai.cmd.model mm; gc ai.cmd.commandLocal true
-gc ai.cmd.command 'echo "fix: from $GIT_AI_MODEL, $(wc -c <"$GIT_AI_SYSTEM_FILE") byte system prompt"'
+# tr: BSD wc pads the count with spaces
+gc ai.cmd.command 'echo "fix: from $GIT_AI_MODEL, $(wc -c <"$GIT_AI_SYSTEM_FILE" | tr -d " ") byte system prompt"'
 run -n -P cmd
 check "command: local command gets model and prompt files" '((rc == 0)) && grep -q "^fix: from mm, [0-9]* byte system prompt" <<<"$out"'
 

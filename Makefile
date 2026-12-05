@@ -22,7 +22,9 @@ help:
 
 install:
 	@for b in git curl jq perl; do command -v $$b >/dev/null || { echo "missing dependency: $$b"; exit 1; }; done
-	install -D -m 0755 git-ai-commit $(BIN)
+	@# mkdir + install, not install -D: macOS's BSD install has no -D
+	mkdir -p $(PREFIX)
+	install -m 0755 git-ai-commit $(BIN)
 	git config --global alias.ai '!"$(ALIAS)"'
 	$(if $(MODEL),git config --global ai.model '$(MODEL)')
 	@echo "installed: git ai. Next: git ai --check$(if $(MODEL),, (set a model first: make install MODEL=<tag>, or git config --global ai.model <tag>))"
