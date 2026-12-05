@@ -32,10 +32,19 @@ tokenizes before anything leaves.
 
 ## Profiles
 
-Each provider gets its own `[ai "name"]` section; pick one with `-P name` or set
-`ai.profile`. `model`, `endpoint` and the `apiKey*` keys in the plain `[ai]` section
-belong to `ai.provider` only, so a profile for another provider never inherits the
-Ollama model or endpoint.
+Each provider gets its own `[ai "name"]` section; pick one with `-P name`.
+
+**Default provider:** set `ai.profile` to a profile name (`git config --global
+ai.profile claude`). Prefer this to changing `ai.provider`: the plain `[ai]` section's
+model and endpoint belong to `ai.provider`, and `roles/git_ai` rewrites them for Ollama.
+`-P none` ignores `ai.profile` for one run and uses plain `[ai]`.
+
+Provider-bound keys (`model`, `endpoint`, `apiKey*`, `command*`, `allowEgress`) come
+from a profile only when it is for the provider in use, and from `[ai]` only when
+`ai.provider` names it. So `git ai --provider ollama` with a default `claude` profile
+uses the Ollama model, not `claude-sonnet-5-5`, and a profile's `allowEgress` never
+lets a different provider send the diff off-host. `[ai] allowEgress` is the global
+opt-in and covers every provider.
 
 ```ini
 [ai]
