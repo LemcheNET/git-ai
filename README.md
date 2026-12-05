@@ -1,3 +1,5 @@
+<img src="icons/git-ai.svg" alt="git-ai icon: a commit graph, a drafted message and a sparkle" width="96" align="right">
+
 # git-ai
 
 `git ai` drafts a commit message for the staged diff with an LLM and opens it in
@@ -10,6 +12,7 @@ providers are opt-in, and nothing is sent off the machine unless you allow it.
 | `Makefile` | `make install`, `make check`, `make uninstall`, `make test` |
 | `test/` | offline tests: a mock HTTP server for the APIs and mock CLIs |
 | `.github/workflows/` | CI: tests, DCO sign-off, CodeQL |
+| `icons/git-ai.svg` | the icon, also used on <https://products.lemche.net> |
 
 ## Install
 
