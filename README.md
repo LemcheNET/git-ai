@@ -2,6 +2,10 @@
 
 # git-ai
 
+[![Release](https://github.com/LemcheNET/git-ai/actions/workflows/release.yml/badge.svg)](https://github.com/LemcheNET/git-ai/actions/workflows/release.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/LemcheNET/git-ai/badge)](https://scorecard.dev/viewer/?uri=github.com/LemcheNET/git-ai)
+[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=LemcheNET_git-ai&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=LemcheNET_git-ai)
+
 `git ai` drafts a commit message for the staged diff with an LLM and opens it in
 `$EDITOR` before committing. The default is a **local** Ollama model; other
 providers are opt-in, and nothing is sent off the machine unless you allow it.
@@ -11,7 +15,8 @@ providers are opt-in, and nothing is sent off the machine unless you allow it.
 | `git-ai-commit` | the script, one self-contained bash file |
 | `Makefile` | `make install`, `make check`, `make uninstall`, `make test` |
 | `test/` | offline tests: a mock HTTP server for the APIs and mock CLIs |
-| `.github/workflows/` | CI: tests, DCO sign-off, CodeQL, and the release with the `.deb` |
+| `.github/workflows/` | CI: tests, DCO sign-off, CodeQL, dependency review, OpenSSF Scorecard, and the release with the `.deb` |
+| `SECURITY.md` | how to report a vulnerability, and how to verify a release |
 | `packaging/nfpm.yaml`, `VERSION` | the `.deb` package and its version |
 | `icons/git-ai.svg` | the icon, also used on <https://products.lemche.net> |
 
