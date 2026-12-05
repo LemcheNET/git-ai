@@ -92,6 +92,43 @@ opt-in and covers every provider.
 	allowEgress = true
 ```
 
+The same configuration, set with `git config`. A profile's keys are `ai.<profile>.<key>`:
+
+```sh
+git config --global ai.model qwen2.5-coder:14b
+git config --global ai.profile ollama
+
+git config --global ai.ollama.provider ollama
+
+git config --global ai.lmstudio.provider lmstudio
+
+git config --global ai.claude.provider gateway
+git config --global ai.claude.model claude-sonnet-5-5
+
+git config --global ai.anthropic.provider anthropic
+git config --global ai.anthropic.model claude-haiku-5-5
+git config --global ai.anthropic.apiKeyCmd 'secret-tool lookup service anthropic'
+git config --global ai.anthropic.allowEgress true
+
+git config --global ai.codex.provider codex
+git config --global ai.codex.allowEgress true
+
+git config --global ai.copilot.provider copilot
+git config --global ai.copilot.allowEgress true
+```
+
+Other common changes:
+
+```sh
+git config --global ai.profile claude                     # make claude the default profile
+git config ai.profile lmstudio                            # in one repository only (no --global)
+git config --global ai.endpoint http://127.0.0.1:11435    # Ollama on another port
+git config --global ai.maxChars 48000                     # send more of a large diff
+git config --global --unset ai.profile                    # back to plain [ai]
+git config --global --remove-section 'ai.codex'           # drop a profile
+git config --get-regexp '^ai\.'                           # list what is set
+```
+
 ```sh
 git ai -P lmstudio -n      # print the message only
 git ai -P claude           # through the gateway
