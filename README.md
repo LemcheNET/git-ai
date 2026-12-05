@@ -80,3 +80,7 @@ temporary directory; `claude-code` runs with no tools and no session saved.
 - Earlier: 404 path confirmed on quantum 2026-10-17; role tested in a scratch HOME with
   ansible-core + community.general 13.5.0. The role still installs an Ollama-only
   `[ai]` section; it does not write profiles yet.
+
+## Licence
+
+MIT; see [LICENSE](LICENSE).

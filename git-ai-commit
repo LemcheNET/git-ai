@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # git-ai-commit — draft a commit message for the staged diff with an LLM.
+# SPDX-License-Identifier: MIT
 #
 # Usage: git ai [options] [-- <git commit args>]
 #   -m MODEL          override the model
@@ -54,7 +55,7 @@ set -euo pipefail
 
 die()  { printf 'git-ai-commit: %s\n' "$*" >&2; exit 1; }
 note() { printf 'git-ai-commit: %s\n' "$*" >&2; }
-usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; }
+usage() { sed -n '2,/^set -euo/{/^set -euo/d;/SPDX/d;s/^# \{0,1\}//;p}' "$0"; }
 for b in git jq perl; do command -v "$b" >/dev/null || die "missing dependency: $b"; done
 
 model=; provider=; profile=; egress_arg=0; dry=0; edit=1; check=0; passthru=()
