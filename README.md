@@ -17,6 +17,7 @@ providers are opt-in, and nothing is sent off the machine unless you allow it.
 | `test/` | offline tests: a mock HTTP server for the APIs and mock CLIs |
 | `.github/workflows/` | CI: tests, DCO sign-off, CodeQL, dependency review, OpenSSF Scorecard, and the release with the `.deb` |
 | `SECURITY.md` | how to report a vulnerability, and how to verify a release |
+| `CONTRIBUTING.md` | how to change this repository: sign-off, signed commits, tests, checks |
 | `packaging/nfpm.yaml`, `VERSION` | the `.deb` package and its version |
 | `icons/git-ai.svg` | the icon, also used on <https://products.lemche.net> |
 
@@ -175,7 +176,9 @@ temporary directory; `claude-code` runs with no tools and no session saved.
 
 `git ai -h` lists every option and config key.
 
-## Releasing
+## Contributing and releasing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to change this repository.
 
 Raise `VERSION` in a pull request. When it reaches `main`, the `Release` workflow tests, builds
 `git-ai_<VERSION>_all.deb` with nfpm, attests it, creates the release `v<VERSION>`, and asks
