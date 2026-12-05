@@ -11,13 +11,17 @@ on:
   branch_protection_rule:
   workflow_dispatch:
 
-permissions: read-all
+# Read-only by default; the job below adds only what Scorecard needs.
+permissions:
+  contents: read
 
 jobs:
   analysis:
     name: Scorecard analysis
     runs-on: ubuntu-latest
     permissions:
+      contents: read
+      actions: read
       security-events: write
       id-token: write
     steps:
