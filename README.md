@@ -8,7 +8,7 @@ providers are opt-in. Runbook: [[git-ai-runbook]].
 |---|---|
 | `git-ai-commit` | the script; installed to `~/.local/bin/git-ai-commit` by `roles/git_ai` |
 | `Makefile` | `make install` (runs the role), `make check [PROFILE=name]`, `make uninstall` |
-| `../ansible/roles/git_ai/` | the install: script, `alias.ai`, `[ai]` config, `alias.cm` policy |
+| `../quantum/roles/git_ai/` | the install: script, `alias.ai`, `[ai]` config, `alias.cm` policy; it installs the version pinned in `../quantum/roles/sources/defaults/main.yml`, not this checkout |
 
 ## Providers
 
