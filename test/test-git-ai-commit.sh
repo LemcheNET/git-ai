@@ -94,6 +94,24 @@ gc ai.leak.provider openai; gc ai.leak.endpoint "$E/v1"; gc ai.leak.apiKey plain
 run -n -P leak
 check "a plaintext ai.apiKey is refused" '((rc == 1)) && grep -q "ai.apiKey is not read" <<<"$out"'
 
+# --- openvino (OVMS, e.g. on an Intel NPU) -----------------------------------------------
+gc ai.ov.provider openvino; gc ai.ov.endpoint "$E/v3"
+seq 1 3000 >big.txt && git add big.txt
+run -n -P ov
+check "openvino: /v3/chat/completions, model from /v1/config, thinking off, 6000-char diff" \
+  '((rc == 0)) && grep -q "asking openvino (npu-model)" <<<"$out" && [[ $(last_req | jq -r "[.path,.body.model,.body.chat_template_kwargs.enable_thinking,(.body.messages[1].content|test(\"diff truncated\"))]|join(\" \")") == "/v3/chat/completions npu-model false true" ]]'
+gc ai.maxChars 99999
+run -n -P ov
+check "openvino: ai.maxChars overrides the NPU default" '((rc == 0)) && [[ $(last_req | jq -r "(.body.messages[1].content|test(\"diff truncated\"))") == false ]]'
+gc --unset ai.maxChars
+git rm -q --cached big.txt && rm big.txt
+run --check -P ov
+check "openvino: --check lists models through /v1/config" '((rc == 0)) && grep -q "1 models" <<<"$out" && grep -q "egress    on-host" <<<"$out"'
+run -n -P ov -m toolong
+check "openvino: HTTP 400 points at max_prompt_len and ai.maxChars" '((rc == 1)) && grep -q "max_prompt_len" <<<"$out" && grep -q "ai.maxChars (now 6000)" <<<"$out"'
+run --check --provider openvino
+check "openvino: default endpoint is 127.0.0.1:8000/v3, on-host" 'grep -qx "endpoint  http://127.0.0.1:8000/v3" <<<"$out" && grep -q "egress    on-host" <<<"$out"'
+
 # --- anthropic ----------------------------------------------------------------------------
 gc ai.anth.provider anthropic; gc ai.anth.endpoint "$E"
 ANTHROPIC_API_KEY=ak run -n -P anth
