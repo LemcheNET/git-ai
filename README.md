@@ -2,13 +2,35 @@
 
 `git ai` drafts a commit message for the staged diff with an LLM and opens it in
 `$EDITOR` before committing. The default is a **local** Ollama model; other
-providers are opt-in. Runbook: [[git-ai-runbook]].
+providers are opt-in, and nothing is sent off the machine unless you allow it.
 
 | File | Purpose |
 |---|---|
-| `git-ai-commit` | the script; installed to `~/.local/bin/git-ai-commit` by `roles/git_ai` |
-| `Makefile` | `make install` (runs the role), `make check [PROFILE=name]`, `make uninstall` |
-| `../ansible/roles/git_ai/` | the install: script, `alias.ai`, `[ai]` config, `alias.cm` policy |
+| `git-ai-commit` | the script, one self-contained bash file |
+| `Makefile` | `make install`, `make check`, `make uninstall`, `make test` |
+| `test/` | offline tests: a mock HTTP server for the APIs and mock CLIs |
+| `.github/workflows/` | CI: tests, DCO sign-off, CodeQL |
+
+## Install
+
+Needs git, bash, curl, jq and perl.
+
+```sh
+make install MODEL=qwen2.5-coder:14b   # any model you have pulled in Ollama
+git ai --check                         # what it will use, and whether it answers
+```
+
+`make install` copies `git-ai-commit` to `~/.local/bin` (`PREFIX=` to change),
+sets `alias.ai` in your global git config, and with `MODEL=` sets `ai.model`. Then
+stage something and run `git ai`. `make check` confirms the installed copy matches this
+checkout; `make uninstall` removes the script, the alias and every `ai.*` setting.
+
+```sh
+git ai              # draft, then edit in $EDITOR before committing
+git ai -n           # print the message only
+git ai -y           # commit without opening the editor
+git ai -- --amend   # anything after -- goes to git commit
+```
 
 ## Providers
 
@@ -17,7 +39,7 @@ providers are opt-in. Runbook: [[git-ai-runbook]].
 | `ollama` (default) | Ollama `/api/chat` | `http://127.0.0.1:11434` | no (`:cloud` models: yes) |
 | `openai` | any OpenAI-compatible `/chat/completions`: llama.cpp, vLLM, OpenRouter, api.openai.com | `http://127.0.0.1:1234/v1` | only if the endpoint is not loopback |
 | `lmstudio` | LM Studio (an `openai` preset) | `http://127.0.0.1:1234/v1` | no |
-| `gateway` | sovereign-ai-gateway (an `openai` preset) | `http://127.0.0.1:8080/v1` | `claude-*` models: yes, tokenized by the gateway |
+| `gateway` | a local LLM gateway (an `openai` preset) | `http://127.0.0.1:8080/v1` | not from this script; the gateway decides |
 | `anthropic` | Claude Messages API | `https://api.anthropic.com` | yes |
 | `claude-code` | the `claude` CLI, `claude -p`, using your Claude login | — | yes |
 | `codex` | the OpenAI `codex` CLI, `codex exec`, using your ChatGPT/OpenAI login | — | yes |
@@ -26,9 +48,9 @@ providers are opt-in. Runbook: [[git-ai-runbook]].
 
 **Egress is refused by default.** Anything marked "yes" fails with an explanation until
 `ai.allowEgress` is `true` (globally or in a profile) or you pass `--allow-egress` for one
-run; it then prints a warning on every use. The route to a cloud model that keeps
-invariant 1 is `gateway`: the script only ever talks to loopback, and the gateway
-tokenizes before anything leaves.
+run; it then prints a warning on every use. If you want cloud models without the script
+sending raw diffs out, run a local gateway that decides what leaves (and can redact it)
+and use `gateway`: the script then only ever talks to loopback.
 
 ## Profiles
 
@@ -36,8 +58,8 @@ Each provider gets its own `[ai "name"]` section; pick one with `-P name`.
 
 **Default provider:** set `ai.profile` to a profile name (`git config --global
 ai.profile claude`). Prefer this to changing `ai.provider`: the plain `[ai]` section's
-model and endpoint belong to `ai.provider`, and `roles/git_ai` rewrites them for Ollama.
-`-P none` ignores `ai.profile` for one run and uses plain `[ai]`.
+model and endpoint belong to `ai.provider`. `-P none` ignores `ai.profile` for one run
+and uses plain `[ai]`.
 
 Provider-bound keys (`model`, `endpoint`, `apiKey*`, `command*`, `allowEgress`) come
 from a profile only when it is for the provider in use, and from `[ai]` only when
@@ -48,7 +70,10 @@ opt-in and covers every provider.
 
 ```ini
 [ai]
-	model = qwen38-27b-text-32k:latest      # provider defaults to ollama
+	model = qwen2.5-coder:14b               # provider defaults to ollama
+	profile = ollama                        # the default profile
+[ai "ollama"]
+	provider = ollama                       # uses [ai]'s model and the default port
 [ai "lmstudio"]
 	provider = lmstudio                     # model optional: first loaded model is used
 [ai "claude"]
@@ -78,17 +103,21 @@ API keys are read from `ai.apiKeyCmd`, `ai.apiKeyFile` or an environment variabl
 and reach curl through a 0600 header file, not argv. The CLI providers run in an empty
 temporary directory; `claude-code` runs with no tools and no session saved.
 
+`git ai -h` lists every option and config key.
+
+## Tests
+
+`make test` runs `test/test-git-ai-commit.sh` against a mock HTTP server (Ollama,
+OpenAI and Anthropic shapes) and mock `claude`, `codex` and `copilot` CLIs, in a scratch
+git config, so it needs no model, network or account. Then shellcheck. CI runs the same.
+
 ## Status
 
-- ollama, openai/lmstudio/gateway, anthropic, claude-code, codex, copilot, command:
-  tested against a mock HTTP server and mock CLIs (request shape, headers, egress guard,
-  profile isolation, commit path), 5 Dec 2026.
+- Every provider is covered by the offline tests (request shape, headers, egress guard,
+  profile precedence, commit path).
 - Real backends tested 5 Dec 2026: Ollama (`granite4:latest`) and the `claude` CLI.
-  LM Studio, the gateway, the Anthropic API, `codex` and `copilot` are **untested against
-  the real thing** (not running or not installed here).
-- Earlier: 404 path confirmed on quantum 2026-10-17; role tested in a scratch HOME with
-  ansible-core + community.general 13.5.0. The role still installs an Ollama-only
-  `[ai]` section; it does not write profiles yet.
+  LM Studio, a gateway, the Anthropic API, `codex` and `copilot` are **untested against
+  the real thing**.
 
 ## Licence
 

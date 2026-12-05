@@ -19,7 +19,7 @@
 #   openai       any OpenAI-compatible /chat/completions  http://127.0.0.1:1234/v1
 #                (LM Studio, llama.cpp, vLLM, OpenRouter, api.openai.com, ...)
 #   lmstudio     openai preset                          http://127.0.0.1:1234/v1
-#   gateway      openai preset, sovereign-ai-gateway    http://127.0.0.1:8080/v1
+#   gateway      openai preset, a local LLM gateway     http://127.0.0.1:8080/v1
 #   anthropic    Claude Messages API                    https://api.anthropic.com
 #   claude-code  the `claude` CLI (claude -p) with your Claude login    off-host
 #   codex        the `codex` CLI (codex exec) with your OpenAI login    off-host
@@ -52,9 +52,9 @@
 # Egress: the diff stays on the host unless ai.allowEgress or --allow-egress says
 # otherwise. A non-loopback endpoint, an Ollama cloud model, the CLI providers
 # and an unmarked ai.command all count as off-host and are refused without it.
-# The route to a cloud model that keeps invariant 1 is provider=gateway: the
-# endpoint stays loopback and the gateway tokenizes before anything leaves.
-# On any failure nothing is committed.
+# To reach a cloud model without the script sending raw diffs off-host, run a
+# local gateway that decides what leaves (and can redact it) and use
+# provider=gateway: the endpoint stays loopback. On any failure nothing is committed.
 set -euo pipefail
 
 die()  { printf 'git-ai-commit: %s\n' "$*" >&2; exit 1; }
@@ -214,7 +214,7 @@ if ((check)); then
       printf 'ok        %s answers, %s models\n' "$endpoint" "$(grep -c . <<<"$avail" || true)"
       if [[ -n $model ]]; then
         if grep -qxF -- "$model" <<<"$avail"; then echo "ok        model $model is available"
-        elif [[ $provider == gateway ]]; then echo "info      model $model not listed (the gateway never lists cloud models)"
+        elif [[ $provider == gateway ]]; then echo "info      model $model not listed (gateways often do not list the cloud models they route)"
         else die "FAIL model $model not listed. Available:"$'\n'"$avail"; fi
       fi ;;
     claude-code|codex|copilot)
@@ -227,7 +227,7 @@ fi
 if [[ -n $offhost ]]; then
   ((allow)) || die "this would send the staged diff off-host ($offhost); refusing.
 Allow it with: git config --global ai.${profile_label:+$profile_label.}allowEgress true   (or --allow-egress once)
-To reach a cloud model without raw egress, use provider=gateway (loopback, tokenized)."
+To reach a cloud model without raw egress, put a local gateway in front and use provider=gateway."
   note "WARNING: sending the staged diff off-host: $offhost"
 fi
 

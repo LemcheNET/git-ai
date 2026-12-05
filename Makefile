@@ -1,32 +1,36 @@
 # git-ai — LLM commit messages (`git ai`), local by default.
 #
-#   make install     converge roles/git_ai (= make -C ../ansible git-ai)
-#   make check       verify script and alias, then `git-ai-commit --check`: provider
-#                    reachable and model listed. PROFILE=name checks [ai "name"]
-#   make uninstall   remove the script, alias.ai, [ai] and every [ai "profile"]
+#   make install [MODEL=<tag>]   copy git-ai-commit to $(PREFIX), set alias.ai (and ai.model)
+#   make check [PROFILE=<name>]  script current, alias set, then `git-ai-commit --check`
+#   make uninstall               remove the script, alias.ai, [ai] and every [ai "profile"]
+#   make test                    the offline tests, then shellcheck
 #
-# Install has ONE implementation: the Ansible role. Defaults (model, num_ctx,
-# alias.cm handling) live in ../ansible/roles/git_ai/defaults/main.yml;
-# override them in inventory/host_vars/quantum.yml, not here.
-# Status: check/uninstall tested in a scratch HOME; UNTESTED on quantum.
+# Needs only git, bash, curl, jq and perl. Nothing outside this repository.
 
-SHELL    := /bin/bash
-PREFIX   ?= $(HOME)/.local/bin
-BIN      := $(PREFIX)/git-ai-commit
+SHELL  := /bin/bash
+PREFIX ?= $(HOME)/.local/bin
+BIN    := $(PREFIX)/git-ai-commit
+# The alias keeps $HOME for git's shell to expand, unless PREFIX is somewhere else.
+ALIAS  := $(if $(filter $(HOME)/.local/bin,$(PREFIX)),$$HOME/.local/bin/git-ai-commit,$(BIN))
 
-.PHONY: install check uninstall
-.DEFAULT_GOAL := install
+.PHONY: help install check uninstall test
+.DEFAULT_GOAL := help
+
+help:
+	@sed -n '3,6s/^#   //p' Makefile
 
 install:
-	$(MAKE) -C ../ansible git-ai
+	@for b in git curl jq perl; do command -v $$b >/dev/null || { echo "missing dependency: $$b"; exit 1; }; done
+	install -D -m 0755 git-ai-commit $(BIN)
+	git config --global alias.ai '!"$(ALIAS)"'
+	$(if $(MODEL),git config --global ai.model '$(MODEL)')
+	@echo "installed: git ai. Next: git ai --check$(if $(MODEL),, (set a model first: make install MODEL=<tag>, or git config --global ai.model <tag>))"
 
 check:
 	@ok=1; \
-	cmp -s git-ai-commit $(BIN) && echo "ok   script installed and current" || { echo "FAIL $(BIN) missing or differs from src (make install)"; ok=0; }; \
-	[[ "$$(git config --global --get alias.ai)" == *git-ai-commit* ]] && echo "ok   alias.ai" || { echo "FAIL alias.ai not set"; ok=0; }; \
+	cmp -s git-ai-commit $(BIN) && echo "ok   script installed and current" || { echo "FAIL $(BIN) missing or differs from this checkout (make install)"; ok=0; }; \
+	[[ "$$(git config --global --get alias.ai)" == *git-ai-commit* ]] && echo "ok   alias.ai" || { echo "FAIL alias.ai not set (make install)"; ok=0; }; \
 	[[ -x $(BIN) ]] && { $(BIN) --check $(if $(PROFILE),-P $(PROFILE)) 2>&1 || ok=0; }; \
-	cm=$$(git config --global --get alias.cm || true); \
-	[[ "$$cm" == *copilot* && "$$cm" != *git-ai-commit* ]] && echo "WARN alias.cm sends staged diffs to GitHub Copilot (cloud egress, invariant 1)"; \
 	(( ok ))
 
 uninstall:
@@ -35,3 +39,8 @@ uninstall:
 	-git config --global --remove-section ai
 	-for p in $$(git config --global --name-only --get-regexp '^ai\.[^.]+\.' | cut -d. -f2 | sort -u); do \
 	  git config --global --remove-section "ai.$$p"; done
+
+test:
+	bash test/test-git-ai-commit.sh
+	@if command -v shellcheck >/dev/null; then shellcheck -S warning git-ai-commit test/*.sh && echo "shellcheck clean"; \
+	 else echo "shellcheck not installed: sudo apt install shellcheck"; fi
