@@ -41,7 +41,7 @@ would also remove the settings). The `.deb` is also attached to each
 
 ### From the checkout
 
-Needs git, bash, curl, jq and perl.
+Needs git, bash, curl, jq and perl. This is also the way to install on macOS. The script runs on the system `/bin/bash` (3.2) and BSD tools, and macOS 15 ships everything else. On older macOS, `brew install jq`.
 
 ```sh
 make install MODEL=qwen2.5-coder:14b   # any model you have pulled in Ollama
@@ -188,6 +188,8 @@ git config, so it needs no model, network or account. Then shellcheck. CI runs t
 
 - Every provider is covered by the offline tests (request shape, headers, egress guard,
   profile precedence, commit path).
+- macOS: the tests pass under bash 3.2 (the official `bash:3.2` image, 5 Dec 2026). CI runs
+  them on a macOS runner with `/bin/bash`, then `make install` and `make uninstall` in a scratch `HOME`.
 - Real backends tested 5 Dec 2026: Ollama (`granite4:latest`) and the `claude` CLI.
   LM Studio, a gateway, the Anthropic API, `codex` and `copilot` are **untested against
   the real thing**.
