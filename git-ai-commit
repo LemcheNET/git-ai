@@ -4,7 +4,8 @@
 #
 # Usage: git ai [options] [-- <git commit args>]
 #   -m MODEL          override the model
-#   -P PROFILE        use the [ai "PROFILE"] config section (default: ai.profile)
+#   -P PROFILE        use the [ai "PROFILE"] config section (default: ai.profile;
+#                     -P none ignores ai.profile)
 #   --provider NAME   override the provider for this run
 #   --allow-egress    permit an off-host provider for this run only
 #   -n                dry run: print the message, do not commit
@@ -36,14 +37,17 @@
 #   ai.apiKeyFile   file holding the API key
 #   ai.apiKeyEnv    variable holding the API key (default OPENAI_API_KEY /
 #                   ANTHROPIC_API_KEY). Keys are never read from git config.
-#   ai.allowEgress  true permits sending the diff off-host, default false
+#   ai.allowEgress  true permits sending the diff off-host, default false. In
+#                   [ai] it covers every provider; in a profile, only its own
 #   ai.command      the command for provider=command
 #   ai.commandLocal true if ai.command keeps the diff on the host
-#   ai.profile      the default profile
+#   ai.profile      the default profile: the way to set a default provider
 #   ai.maxChars     diff characters sent to the model, default 24000
 #   ai.numCtx       Ollama context window, default 16384
-# model, endpoint and apiKey* in the plain [ai] section belong to ai.provider:
-# a profile or --provider naming another provider does not inherit them.
+# Provider-bound keys (model, endpoint, apiKey*, command*, allowEgress) are taken
+# from a profile only when it is for the provider in use, and from [ai] only when
+# ai.provider names it. So `--provider X` never inherits another provider's model,
+# endpoint or key, even with a default profile set.
 #
 # Egress: the diff stays on the host unless ai.allowEgress or --allow-egress says
 # otherwise. A non-loopback endpoint, an Ollama cloud model, the CLI providers
@@ -75,18 +79,23 @@ while (($#)); do
 done
 
 # --- configuration -------------------------------------------------------------
-profile=${profile:-$(git config --get ai.profile || true)}
+if [[ $profile == none ]]; then profile=        # -P none: ignore ai.profile
+elif [[ -z $profile ]]; then profile=$(git config --get ai.profile || true); fi
 if [[ -n $profile ]]; then
   [[ $profile =~ ^[A-Za-z0-9_-]+$ ]] || die "bad profile name '$profile'"
   git config --get-regexp "^ai\.$profile\." >/dev/null || die "no [ai \"$profile\"] section in git config"
 fi
 base_provider=$(git config --get ai.provider || echo ollama)
 pget() { [[ -n $profile ]] && git config --get "ai.$profile.$1"; }
+# A profile without its own provider key is for ai.provider.
+profile_provider=$(pget provider || echo "$base_provider")
 # cfg KEY [DEFAULT]: profile, then [ai]
 cfg() { pget "$1" || git config --get "ai.$1" || printf '%s' "${2-}"; }
-# pcfg KEY [DEFAULT]: provider-bound; [ai] counts only when it names this provider
+# pcfg KEY [DEFAULT]: provider-bound. The profile counts only when it is for the
+# provider in use, and [ai] only when ai.provider names it, so --provider never
+# picks up another provider's model, endpoint or key.
 pcfg() {
-  pget "$1" && return
+  [[ $provider == "$profile_provider" ]] && pget "$1" && return
   [[ $provider == "$base_provider" ]] && git config --get "ai.$1" && return
   printf '%s' "${2-}"
 }
@@ -107,6 +116,12 @@ case $provider in
   *) die "unknown provider '$provider' (ollama openai lmstudio gateway anthropic claude-code codex copilot command)" ;;
 esac
 endpoint=${endpoint%/}
+if [[ -n $profile && $provider != "$profile_provider" ]]; then
+  note "profile $profile is for $profile_provider, not $provider; using [ai] and $provider's defaults"
+  profile_label=
+else
+  profile_label=$profile
+fi
 
 # --- egress guard ----------------------------------------------------------------
 is_loopback() {
@@ -126,7 +141,12 @@ case $api in
   command)     cmd=$(pcfg command); [[ -n $cmd ]] || die "provider=command needs ai.command"
                truthy "$(pcfg commandLocal false)" || offhost="ai.command ($cmd)" ;;
 esac
-allow=$egress_arg; truthy "$(cfg allowEgress false)" && allow=1
+# A profile's allowEgress covers only that profile's provider; [ai] allowEgress
+# is the explicit global opt-in and covers every provider.
+allow=$egress_arg
+egress_cfg=$(git config --get ai.allowEgress || echo false)
+[[ $provider == "$profile_provider" ]] && egress_cfg=$(pget allowEgress || echo "$egress_cfg")
+truthy "$egress_cfg" && allow=1
 
 # --- plumbing ----------------------------------------------------------------------
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -178,7 +198,7 @@ api_error() { jq -r '(.error.message? // .error? // .message? // empty) | tostri
 
 # --- check mode -------------------------------------------------------------------
 if ((check)); then
-  printf 'provider  %s%s\n' "$provider" "${profile:+ (profile $profile)}"
+  printf 'provider  %s%s\n' "$provider" "${profile_label:+ (profile $profile_label)}"
   [[ -n $endpoint ]] && printf 'endpoint  %s\n' "$endpoint"
   printf 'model     %s\n' "${model:-<provider default>}"
   if [[ -n $offhost ]]; then
@@ -206,7 +226,7 @@ fi
 
 if [[ -n $offhost ]]; then
   ((allow)) || die "this would send the staged diff off-host ($offhost); refusing.
-Allow it with: git config --global ai.${profile:+$profile.}allowEgress true   (or --allow-egress once)
+Allow it with: git config --global ai.${profile_label:+$profile_label.}allowEgress true   (or --allow-egress once)
 To reach a cloud model without raw egress, use provider=gateway (loopback, tokenized)."
   note "WARNING: sending the staged diff off-host: $offhost"
 fi
@@ -264,7 +284,7 @@ run_cli() { # argv...; stdin from caller; stdout to $tmp/out
 
 if [[ $api == openai && -z $model ]]; then
   is_loopback "$endpoint" && model=$(models | head -n1 || true)
-  [[ -n $model ]] || die "no model set. Run: git config --global ai.${profile:+$profile.}model <id>"
+  [[ -n $model ]] || die "no model set. Run: git config --global ai.${profile_label:+$profile_label.}model <id>"
   note "no model set; using the first one $endpoint lists"
 fi
 note "asking $provider${model:+ ($model)} ..."
