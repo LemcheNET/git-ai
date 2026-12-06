@@ -3,7 +3,7 @@ name: Release
 # Every pull request and push: test, build the .deb with nfpm and smoke-test it (job "build",
 # read-only token). On main, when VERSION names a version without a tag, the job "publish"
 # attests the .deb, creates the immutable release v<VERSION> and asks
-# LemcheNET/lemchenet.github.io to add it to the apt repository at https://products.lemche.net/apt.
+# LemcheNET/products.lemche.net to add it to the apt repository at https://products.lemche.net/apt.
 # Only "publish" holds a token that can write, and it runs nothing from outside this repository
 # except pinned GitHub actions and gh.
 on:
@@ -117,7 +117,7 @@ jobs:
             --generate-notes --title "$TAG"
       - name: Add the release to the LemcheNET apt repository
         env:
-          # Fine-grained token with Contents: read and write on LemcheNET/lemchenet.github.io only.
+          # Fine-grained token with Contents: read and write on LemcheNET/products.lemche.net only.
           TAG: v${{ needs.build.outputs.version }}
           GH_TOKEN: ${{ secrets.LEMCHENET_APT_DISPATCH_TOKEN }}
         # The nightly rebuild of products.lemche.net/apt picks the release up if this fails.
@@ -126,6 +126,6 @@ jobs:
             echo "::warning::LEMCHENET_APT_DISPATCH_TOKEN is not set: the release reaches products.lemche.net/apt at the nightly rebuild."
             exit 0
           fi
-          gh api repos/LemcheNET/lemchenet.github.io/dispatches -f event_type=apt-release \
+          gh api repos/LemcheNET/products.lemche.net/dispatches -f event_type=apt-release \
             -f "client_payload[repository]=$GITHUB_REPOSITORY" -f "client_payload[tag]=$TAG" \
             || echo "::warning::The dispatch failed: the release reaches products.lemche.net/apt at the nightly rebuild."

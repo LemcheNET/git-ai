@@ -227,7 +227,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to change this repository.
 
 Raise `VERSION` in a pull request. When it reaches `main`, the `Release` workflow tests, builds
 `git-ai_<VERSION>_all.deb` with nfpm, attests it, creates the release `v<VERSION>`, and asks
-`LemcheNET/lemchenet.github.io` to add it to the apt repository (the nightly rebuild there catches
+`LemcheNET/products.lemche.net` to add it to the apt repository (the nightly rebuild there catches
 a failed request). On pull requests it only builds and smoke-tests the `.deb`. `make deb` builds the
 same package locally (needs nfpm).
 
