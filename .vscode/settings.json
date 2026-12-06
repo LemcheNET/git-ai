@@ -1,0 +1,10 @@
+{
+    "workbench.colorCustomizations": {
+        "minimap.background": "#00000000",
+        "scrollbar.shadow": "#00000000"
+    },
+    "sonarlint.connectedMode.project": {
+        "connectionId": "lemchenet",
+        "projectKey": "LemcheNET_git-ai"
+    }
+}
